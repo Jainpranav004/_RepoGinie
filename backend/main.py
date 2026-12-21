@@ -8,7 +8,7 @@ from dotenv import load_dotenv
 
 from core.qa import answer_question
 from core.vector_store import search_code, index_chunks
-from core.providers import get_embeddings
+from core.providers import get_embeddings, resolve_embeddings
 from core.github import load_repo
 from core.chunker import chunk_documents
 
@@ -51,6 +51,7 @@ class AnswerRequest(BaseModel):
     provider: str
     model: str
     api_key: str
+    embed_provider: Optional[str] = None
     embed_api_key: Optional[str] = None
     collection_name: str = "repo-gpt"
 
@@ -66,6 +67,7 @@ class AnalyzeRequest(BaseModel):
     repo: str
     provider: str
     api_key: str
+    embed_provider: Optional[str] = None
     embed_api_key: Optional[str] = None
     collection_name: str = "repo-gpt"
 
@@ -104,6 +106,23 @@ async def analyze(request: AnalyzeRequest):
         print(f"Starting analysis of {request.owner}/{request.repo}")
         
         # Step 1: Load repository from GitHub
+        
+        # Resolve embedding configuration
+        try:
+            embed_provider, embed_key = resolve_embeddings(
+                provider=request.provider,
+                api_key=request.api_key,
+                embed_provider=request.embed_provider,
+                embed_api_key=request.embed_api_key
+            )
+
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=400,
+                detail=str(exc)
+            ) from exc
+        
+
         print("Loading repository from GitHub...")
         documents = load_repo(
             request.owner,
@@ -125,13 +144,12 @@ async def analyze(request: AnalyzeRequest):
         
         # Step 3: Index chunks into Pinecone
         print("Indexing chunks into Pinecone...")
-        vector_store = index_chunks(
+        index_chunks(
             chunks=chunks,
-            provider=request.provider,
-            api_key=request.api_key,
+            provider=embed_provider,
+            api_key=embed_key,
             pinecone_api_key=os.getenv("PINECONE_API_KEY"),
-            collection_name=sanitized_collection_name,
-            embed_api_key=request.embed_api_key
+            collection_name=sanitized_collection_name
         )
         
         print(f"Successfully indexed {len(chunks)} chunks")
@@ -168,9 +186,25 @@ async def answer(request: AnswerRequest):
         index_name = os.getenv("PINECONE_INDEX_NAME", "repo-gpt")
         sanitized_collection_name = sanitize_collection_name(index_name)
         
-        # Get embeddings
-        embed_key = request.embed_api_key or request.api_key
-        embeddings, _ = get_embeddings(request.provider, embed_key)
+        # Resolve embedding configuration
+        try:
+            embed_provider, embed_key = resolve_embeddings(
+                provider=request.provider,
+                api_key=request.api_key,
+                embed_provider=request.embed_provider,
+                embed_api_key=request.embed_api_key
+            )
+
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=400,
+                detail=str(exc)
+            ) from exc
+
+        embeddings, _ = get_embeddings(
+            embed_provider,
+            embed_key
+        )
         
         # Initialize Pinecone directly (no LangChain wrapper)
         from pinecone import Pinecone as PineconeClient

@@ -11,54 +11,72 @@ SUPPORTED_MODELS = {
 
 # Explicit embedding model choices
 EMBEDDING_MODELS = {
-    "openai": "text-embedding-3-small",      # 1536 dimensions
-    "anthropic": "text-embedding-3-small",   # 1536 dimensions
-    "gemini": "models/gemini-embedding-001", # 3072 dimensions
+    "openai": "text-embedding-3-small",
+    "gemini": "models/gemini-embedding-001",
 }
 
 EMBEDDING_DIMENSIONS = {
-    "openai": 1536,       # text-embedding-3-small → 1536 dims
-    "anthropic": 1536,    # Uses OpenAI text-embedding-3-small → 1536 dims
-    "gemini": 3072,       # models/gemini-embedding-001 → 3072 dims
+    "openai": 1536,
+    "gemini": 3072,
 }
 
+def resolve_embeddings(
+    provider: str,
+    api_key: str,
+    embed_provider: str | None = None,
+    embed_api_key: str | None = None
+) -> tuple[str, str]:
 
-def get_embeddings(provider, embed_api_key):
-    print(f"🔧 Getting embeddings for provider: {provider}")
+    if provider not in SUPPORTED_MODELS:
+        raise ValueError("Unsupported LLM provider")
+
+    target = embed_provider or (
+        "openai" if provider == "anthropic" else provider
+    )
+
+    if target not in EMBEDDING_MODELS:
+        raise ValueError("Unsupported embedding provider")
+
+    key = (embed_api_key or "").strip()
+
+    if target == provider:
+        key = key or api_key.strip()
+
+    if not key or (
+        target != provider and key == api_key.strip()
+    ):
+        raise ValueError(
+            "Provide a separate API key for the embedding provider"
+        )
+
+    return target, key
+
+def get_embeddings(provider: str, embed_api_key: str):
+
+    if provider not in EMBEDDING_MODELS:
+        raise ValueError(
+            f"Unsupported embedding provider: {provider}"
+        )
+
+    model = EMBEDDING_MODELS[provider]
+    dimensions = EMBEDDING_DIMENSIONS[provider]
 
     if provider == "openai":
-        print(f"📦 Using OpenAI model: {EMBEDDING_MODELS['openai']} (1536 dims)")
-        # Be explicit about model and dimensions
-        embeddings = OpenAIEmbeddings(
-            api_key=embed_api_key,
-            model=EMBEDDING_MODELS["openai"],
-            dimensions=1536  # Explicitly set dimensions for text-embedding-3-small
-        )
-        return embeddings, EMBEDDING_DIMENSIONS["openai"]
 
-    elif provider == "anthropic":
-        # Use OpenAI embeddings for Anthropic (Anthropic doesn't have embeddings API)
-        print(f"📦 Using OpenAI model for Anthropic: {EMBEDDING_MODELS['anthropic']} (1536 dims)")
         embeddings = OpenAIEmbeddings(
             api_key=embed_api_key,
-            model=EMBEDDING_MODELS["anthropic"],
-            dimensions=1536  # Explicitly set dimensions for text-embedding-3-small
+            model=model,
+            dimensions=dimensions
         )
-        return embeddings, EMBEDDING_DIMENSIONS["anthropic"]
 
     elif provider == "gemini":
-        # Use Gemini embedding model with same API key
-        print(f"📦 Using Gemini model: {EMBEDDING_MODELS['gemini']} (3072 dims)")
+
         embeddings = GoogleGenerativeAIEmbeddings(
             google_api_key=embed_api_key,
-            model=EMBEDDING_MODELS["gemini"]
+            model=model
         )
-        return embeddings, EMBEDDING_DIMENSIONS["gemini"]
 
-    else:
-        raise ValueError(f"Unsupported provider '{provider}'. Choose from: openai, anthropic, gemini")
-
-
+    return embeddings, dimensions
 # Map outdated/stale Gemini model names to current supported ones
 GEMINI_MODEL_ALIASES = {
     "gemini-1.5-flash": "models/gemini-2.5-flash",
