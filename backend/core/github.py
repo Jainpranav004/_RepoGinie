@@ -2,6 +2,7 @@ import requests
 import base64
 import os
 import time
+from urllib.parse import quote
 
 from concurrent.futures import ThreadPoolExecutor
 from dotenv import load_dotenv
@@ -161,16 +162,32 @@ def get_default_branch(owner: str, repo: str) -> str:
 
     return data["default_branch"]
 
+def get_commit_sha(
+    owner: str,
+    repo: str,
+    branch: str
+) -> str:
+
+    encoded_branch = quote(branch, safe="")
+
+    url = (
+        f"https://api.github.com/repos/{owner}/{repo}"
+        f"/commits/{encoded_branch}"
+    )
+
+    data = _github_get(url)
+
+    return data["sha"]    
 
 def get_repo_tree(
     owner: str,
     repo: str,
-    branch: str
-) -> list[str]:
+    commit_sha: str
+) -> list[dict]:
 
     url = (
         f"https://api.github.com/repos/{owner}/{repo}"
-        f"/git/trees/{branch}?recursive=1"
+        f"/git/trees/{commit_sha}?recursive=1"
     )
 
     data = _github_get(url)
@@ -182,13 +199,15 @@ def get_repo_tree(
         )
 
     files = [
-        item["path"]
-        for item in data.get("tree", [])
+        {
+            "path": item["path"],
+            "file_sha": item["sha"]
+        }
+        for item in data["tree"]
         if should_index_file(item)
     ]
 
     return files[:MAX_FILES]
-
 
 def should_index_file(item: dict) -> bool:
 
@@ -239,12 +258,15 @@ def should_index_file(item: dict) -> bool:
 def get_file_content(
     owner: str,
     repo: str,
-    path: str
+    path: str,
+    commit_sha: str
 ) -> str | None:
+
+    encoded_path = quote(path, safe="/")
 
     url = (
         f"https://api.github.com/repos/{owner}/{repo}"
-        f"/contents/{path}"
+        f"/contents/{encoded_path}?ref={commit_sha}"
     )
 
     data = _github_get(url)
@@ -280,24 +302,30 @@ def get_file_content(
     except (UnicodeDecodeError, ValueError):
         return None
 
-
 def load_repo(owner: str, repo: str) -> list[dict]:
 
     branch = get_default_branch(owner, repo)
 
-    files = get_repo_tree(owner, repo, branch)
+    commit_sha = get_commit_sha(owner, repo, branch)
+
+    files = get_repo_tree(owner, repo, commit_sha)
 
     if not files:
         return []
 
-    def fetch(path: str) -> str | None:
+    def fetch(file: dict) -> str | None:
 
         try:
-            return get_file_content(owner, repo, path)
+            return get_file_content(
+                owner,
+                repo,
+                file["path"],
+                commit_sha
+            )
 
         except Exception as exc:
             raise RuntimeError(
-                f"Failed to download {path}"
+                f"Failed to download {file['path']}"
             ) from exc
 
     documents = []
@@ -308,7 +336,7 @@ def load_repo(owner: str, repo: str) -> list[dict]:
 
         results = pool.map(fetch, files)
 
-        for path, content in zip(files, results):
+        for file, content in zip(files, results):
 
             if content is None:
                 continue
@@ -318,7 +346,9 @@ def load_repo(owner: str, repo: str) -> list[dict]:
                     "owner": owner,
                     "repo": repo,
                     "branch": branch,
-                    "path": path,
+                    "commit_sha": commit_sha,
+                    "file_sha": file["file_sha"],
+                    "path": file["path"],
                     "text": content
                 }
             )

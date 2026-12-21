@@ -19,10 +19,12 @@ def chunk_documents(documents):
             chunks.append(
                 {
                     "text": part,
-                    "metadata": {
+                   "metadata": {
                         "owner": doc["owner"],
                         "repo": doc["repo"],
                         "branch": doc["branch"],
+                        "commit_sha": doc["commit_sha"],
+                        "file_sha": doc["file_sha"],
                         "path": doc["path"]
                     }
                 }
