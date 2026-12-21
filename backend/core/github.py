@@ -2,6 +2,8 @@ import requests
 import base64
 import os
 import time
+
+from concurrent.futures import ThreadPoolExecutor
 from dotenv import load_dotenv
 
 
@@ -13,6 +15,11 @@ MAX_FILE_SIZE = int(os.getenv("MAX_FILE_SIZE", "200000"))
 CONNECT_TIMEOUT = 5
 READ_TIMEOUT = 20
 MAX_RETRIES = 2
+
+MAX_WORKERS = min(
+    max(int(os.getenv("MAX_WORKERS", "5")), 1),
+    10
+)
 
 RETRY_STATUS_CODES = {500, 502, 503, 504}
 
@@ -274,29 +281,46 @@ def get_file_content(
         return None
 
 
-def load_repo(owner, repo):
+def load_repo(owner: str, repo: str) -> list[dict]:
 
     branch = get_default_branch(owner, repo)
 
     files = get_repo_tree(owner, repo, branch)
 
+    if not files:
+        return []
+
+    def fetch(path: str) -> str | None:
+
+        try:
+            return get_file_content(owner, repo, path)
+
+        except Exception as exc:
+            raise RuntimeError(
+                f"Failed to download {path}"
+            ) from exc
+
     documents = []
 
-    for path in files:
+    with ThreadPoolExecutor(
+        max_workers=MAX_WORKERS
+    ) as pool:
 
-        content = get_file_content(owner, repo, path)
+        results = pool.map(fetch, files)
 
-        if content is None:
-            continue
+        for path, content in zip(files, results):
 
-        documents.append(
-            {
-                "owner": owner,
-                "repo": repo,
-                "branch": branch,
-                "path": path,
-                "text": content
-            }
-        )
+            if content is None:
+                continue
+
+            documents.append(
+                {
+                    "owner": owner,
+                    "repo": repo,
+                    "branch": branch,
+                    "path": path,
+                    "text": content
+                }
+            )
 
     return documents
