@@ -17,9 +17,90 @@ MAX_RETRIES = 2
 RETRY_STATUS_CODES = {500, 502, 503, 504}
 
 ALLOWED_EXTENSIONS = (
-    ".py", ".js", ".ts", ".jsx", ".tsx",
-    ".java", ".go", ".rs", ".cpp", ".c",
-    ".md"
+    # Python
+    ".py",
+
+    # JavaScript and TypeScript
+    ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs",
+
+    # Backend languages
+    ".java", ".go", ".rs", ".php", ".rb",
+    ".cs", ".kt", ".scala",
+
+    # C and C++
+    ".c", ".cpp", ".h", ".hpp",
+
+    # Frontend
+    ".html", ".css", ".scss", ".vue", ".svelte",
+
+    # Database
+    ".sql", ".prisma",
+
+    # Documentation
+    ".md", ".mdx", ".rst",
+
+    # Shell scripts
+    ".sh", ".bash"
+)
+
+ALLOWED_FILES = {
+    "package.json",
+    "tsconfig.json",
+    "requirements.txt",
+    "pyproject.toml",
+    "dockerfile",
+    "makefile",
+    "pom.xml",
+    "go.mod",
+    "cargo.toml",
+    "build.gradle",
+}
+
+EXCLUDED_DIRECTORIES = {
+    ".git",
+    ".next",
+    ".venv",
+    "venv",
+    "__pycache__",
+    "node_modules",
+    "dist",
+    "build",
+    "coverage",
+    "vendor",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".idea",
+    ".vscode",
+    ".cache",
+    ".terraform",
+    ".ssh",
+    "secrets",
+}
+
+EXCLUDED_SUFFIXES = (
+    ".min.js",
+    ".min.css",
+    ".bundle.js",
+    ".generated.ts",
+    ".generated.js",
+    ".map",
+    ".lock",
+    ".pem",
+    ".key",
+    ".p12",
+    ".pfx",
+    ".crt",
+)
+
+SENSITIVE_PREFIXES = (
+    ".env",
+    "credentials.",
+    "secrets.",
+    "secret.",
+    "private_key.",
+    "service-account.",
+    "id_rsa",
+    "id_ed25519",
 )
 
 
@@ -93,25 +174,60 @@ def get_repo_tree(
             "GitHub returned an incomplete file listing."
         )
 
-    files = []
+    files = [
+        item["path"]
+        for item in data.get("tree", [])
+        if should_index_file(item)
+    ]
 
-    for item in data["tree"]:
+    return files[:MAX_FILES]
 
-        if item["type"] != "blob":
-            continue
 
-        path = item["path"]
+def should_index_file(item: dict) -> bool:
 
-        if not path.endswith(ALLOWED_EXTENSIONS):
-            continue
+    # Only process regular files
+    if item.get("type") != "blob":
+        return False
 
-        files.append(path)
+    # Skip symbolic links
+    if item.get("mode") == "120000":
+        return False
 
-        if len(files) >= MAX_FILES:
-            break
+    path = item.get("path", "").lower()
 
-    return files
+    if not path:
+        return False
 
+    # Check file size before downloading
+    size = item.get("size")
+
+    if not isinstance(size, int):
+        return False
+
+    if size <= 0 or size > MAX_FILE_SIZE:
+        return False
+
+    # Separate directories and filename
+    *directories, filename = path.split("/")
+
+    # Skip unwanted directories
+    if EXCLUDED_DIRECTORIES.intersection(directories):
+        return False
+
+    # Skip potentially sensitive files
+    if filename.startswith(SENSITIVE_PREFIXES):
+        return False
+
+    # Skip generated and unnecessary files
+    if filename.endswith(EXCLUDED_SUFFIXES):
+        return False
+
+    # Allow selected configuration files
+    if filename in ALLOWED_FILES:
+        return True
+
+    # Allow supported source code files
+    return filename.endswith(ALLOWED_EXTENSIONS)
 
 def get_file_content(
     owner: str,
@@ -138,14 +254,24 @@ def get_file_content(
         return None
 
     try:
-        decoded = base64.b64decode(encoded).decode("utf-8")
-    except UnicodeDecodeError:
-        return None
+        raw_content = base64.b64decode(encoded)
 
-    if len(decoded) > MAX_FILE_SIZE:
-        return None
+        if len(raw_content) > MAX_FILE_SIZE:
+            return None
 
-    return decoded
+        if raw_content.startswith((b"\xff\xfe", b"\xfe\xff")):
+            decoded = raw_content.decode("utf-16")
+        else:
+            decoded = raw_content.decode("utf-8-sig")
+
+        # Skip binary and empty content
+        if "\x00" in decoded or not decoded.strip():
+            return None
+
+        return decoded
+
+    except (UnicodeDecodeError, ValueError):
+        return None
 
 
 def load_repo(owner, repo):
