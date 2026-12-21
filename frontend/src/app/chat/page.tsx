@@ -5,7 +5,7 @@ import { Send, Loader2 } from "lucide-react";
 import { useState, useRef, useEffect } from "react";
 import { useSearchParams } from "next/navigation";
 import { analyzeRepository, askQuestion } from "@/lib/api";
-import { getApiKey } from "@/lib/apiKeyStorage";
+import { useApiKey } from "@/context/ApiKeyContext";
 import { toast } from "sonner";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -20,6 +20,8 @@ interface Message {
 
 function ChatContent() {
   const searchParams = useSearchParams();
+
+  const { credentials: storedApi } = useApiKey();
 
   const [messages, setMessages] = useState<Message[]>([
     {
@@ -72,7 +74,7 @@ function ChatContent() {
     setIsLoading(true);
 
     try {
-      const storedApi = getApiKey();
+    
 
       if (!storedApi) {
         throw new Error(
@@ -132,28 +134,13 @@ function ChatContent() {
       return;
     }
 
-    // Only access localStorage on client side
-    if (typeof window === "undefined") {
-      console.warn("Not in browser environment");
-      toast.error("This feature only works in the browser");
-      return;
-    }
+     if (!storedApi) {
+  toast.error(
+    "Please configure your API key from the navbar.",
+  );
+  return;
+}
 
-    console.log("Attempting to retrieve API key...");
-    const storedApi = getApiKey(); // Get last used provider automatically
-
-    if (!storedApi) {
-      console.error("❌ No API key found in localStorage");
-      toast.error(
-        "No API key saved! Click 'API Keys' in the navbar to add one.",
-      );
-      return;
-    }
-
-    console.log("✅ API key found:", {
-      provider: storedApi.provider,
-      model: storedApi.model,
-    });
 
     setIsAnalyzing(true);
     try {
