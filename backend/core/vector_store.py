@@ -23,13 +23,16 @@ def _get_index(pc, index_name, dimensions):
         print(f"   📊 Need {dimensions} dimensions")
         
         if existing_dims != dimensions:
-            print(f"   ⚠️ DIMENSION MISMATCH! Deleting index for recreation...")
-            pc.delete_index(index_name)
-            # Wait for deletion
-            time.sleep(2)
-        else:
-            print(f"   ✅ Dimensions match! Reusing existing index")
-            return pc.Index(index_name)
+            raise ValueError(
+                f"Embedding dimension mismatch for index '{index_name}'. "
+                f"Existing dimension: {existing_dims}, "
+                f"Requested dimension: {dimensions}. "
+                "Use a compatible embedding model or a separate index."
+            )
+
+            print("✅ Dimensions match! Reusing existing index")
+
+        return pc.Index(index_name)
     
     print(f"   ➕ Creating new Pinecone index with {dimensions} dimensions...")
     pc.create_index(
