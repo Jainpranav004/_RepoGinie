@@ -1,191 +1,157 @@
-# 🔍 RepoGinie
+# RepoGinie
 
-> **Ask questions. Get answers. Understand any codebase — instantly.**
+Ask questions about a GitHub repository and trace the answers back to its source code. RepoGinie uses retrieval-augmented generation (RAG) to find relevant code snippets and send them to a language model along with their file paths.
 
-RepoGinie is a Retrieval Augmented Generation (RAG) powered developer tool that lets you have a conversation with any GitHub repository. Instead of spending hours manually tracing through hundreds of files, RepoGinie indexes the codebase, retrieves the most relevant code sections, and explains the logic in plain language — grounded in the actual implementation.
+For example, try asking RepoGinie about its own codebase.
 
----
+> When I click **Analyze Repository**, how does a GitHub file become a searchable vector? Name the functions and files involved.
 
-## ✨ What Can You Ask?
+A good answer should connect the request in `backend/main.py` to `load_repo` in `core/github.py`, `chunk_documents` in `core/chunker.py`, and `index_chunks` in `core/vector_store.py`. You can follow that path in the source to check the explanation.
 
-```
-"What does this repository do?"
-"Explain the authentication flow."
-"Where is the database connection defined?"
-"Which file handles API routing?"
-"Walk me through the architecture."
-```
+## How it works
 
-RepoGinie retrieves the relevant code and answers from it — not from guesswork.
-
----
-
-## 🧠 How It Works
-
-Large Language Models can't read entire repositories — context windows have limits. RepoGinie solves this with **Retrieval Augmented Generation (RAG)**:
-
-```
-GitHub Repository URL
-        ↓
-  Fetch files via GitHub API
-        ↓
-  Filter relevant code files
-        ↓
-   Split files into chunks
-        ↓
-   Generate vector embeddings
-        ↓
-    Store in Qdrant Vector DB
+```mermaid
+flowchart TD
+    UI[Next.js chat] -->|Analyze repository| A[FastAPI /analyze]
+    A --> G[Fetch files from GitHub]
+    G --> C[Split code and preserve file paths]
+    C --> E[Generate embeddings]
+    E --> P[(Pinecone)]
+    UI -->|Ask a question| Q[FastAPI /answer]
+    Q --> R[Retrieve relevant snippets]
+    P --> R
+    R --> L[Chat model]
+    L -->|Markdown answer| UI
 ```
 
-When you ask a question:
+**Indexing** happens when you analyze a repository. The backend reads the default branch, filters files, and splits their contents into overlapping chunks. Each chunk keeps its owner, repository, branch, and file path. An embedding model converts the text into a vector for similarity search.
 
-```
-       Your Question
-            ↓
-  Embed the question as a vector
-            ↓
-  Search Qdrant for similar chunks
-            ↓
-  Retrieve the most relevant code
-            ↓
-   Send context + question to LLM
-            ↓
-      ✅ Grounded answer returned
-```
+**Retrieval** happens for each question. The backend embeds the question using the same embedding configuration and searches Pinecone for related chunks. This lets a question like “Where do we connect to the database?” match relevant code even if the function has a different name.
 
----
+**Generation** combines the question, retrieved snippets, and file paths in a prompt. The selected chat model produces an answer that the React interface renders as Markdown. Check important claims against the source, especially when a change spans multiple files.
 
-## 🏗️ System Architecture
+### Snapshot and hybrid search support
 
-```
-User
- ↓
-Next.js Frontend
- ↓
-FastAPI Backend  ←── RAG Pipeline
- ↓
-GitHub API
- ↓
-Code Chunking & Embedding
- ↓
-Qdrant Vector Database
- ↓
-Similarity Search
- ↓
-LLM  (OpenAI / Gemini / Anthropic)
- ↓
-Answer Returned to User
+These features depend on the revision you run. Check the request schemas at [FastAPI Docs](http://localhost:8000/docs) after starting the backend.
+
+- **Snapshots** — If `/analyze` returns a `snapshot_id`, the chat client passes it to `/answer` so questions target the analyzed version. Reanalyze after changing the repository or embedding configuration.
+- **Hybrid search** — When enabled, SQLite FTS5 ranks exact identifiers and file paths with BM25. Reciprocal rank fusion combines these results with Pinecone similarity rankings. This helps with questions such as “Where is `get_embeddings` called?” The keyword index lives in memory, so vector search can still run when that index is unavailable.
+
+## Run locally
+
+Use Python 3.12 and Node.js 22 with npm for the steps below. You'll also need a GitHub token with read access to the target repository, a Pinecone account, and an API key for your model provider.
+
+```bash
+git clone https://github.com/Jainpranav004/_RepoGinie.git
+cd _RepoGinie
 ```
 
----
+### 1. Configure the backend
 
-## 🛠️ Tech Stack
+Create `backend/.env` and replace the placeholders.
 
-| Layer | Technology | Role |
-|-------|------------|------|
-| **Frontend** | Next.js | UI, chat interface, API key input |
-| **Backend** | FastAPI (Python) | RAG pipeline, embeddings, retrieval |
-| **Vector DB** | Qdrant Cloud | Store & search code embeddings |
-| **Ingestion** | GitHub API | Fetch repo files without cloning |
-| **LLM** | OpenAI / Gemini / Claude | Generate natural language answers |
-
-> Python powers the backend because it has the strongest ecosystem for AI and retrieval systems.
-
----
-
-## 🤖 Supported LLM Providers
-
-RepoGinie supports multiple model providers. You bring your own API key — it is **never stored**.
-
-- **OpenAI** (GPT-4 and variants)
-- **Google Gemini**
-- **Anthropic Claude**
-
-Your key is used only for the current session and discarded when it ends. No billing risk on our end. Full control on yours.
-
----
-
-## 🔐 Security Model
-
-1. You paste your API key into the UI
-2. It is used **only for that session**
-3. Requests are sent directly to your chosen model provider
-4. The key is discarded when the session ends
-
-No keys stored. No surprises.
-
----
-
-## 📦 Vector Storage
-
-Each indexed code chunk is stored in **Qdrant Cloud** with rich metadata:
-
-- `repository` — the source repo
-- `file_path` — exact location in the codebase
-- `chunk_id` — position within the file
-- `language` — programming language detected
-
-This enables fast, semantic, language-aware retrieval at query time.
-
----
-
-## ⚡ Features
-
-- 🗂️ **Index any public GitHub repository**
-- 🔎 **Semantic code search** — finds relevant chunks by meaning, not keywords
-- 🤖 **Multi-model support** — swap between OpenAI, Gemini, and Claude
-- 💬 **Developer-friendly chat interface**
-- 📎 **Source-aware answers** — responses cite the actual files they came from
-- 🏛️ **Architecture explanations** — understand the full project structure at a glance
-
----
-
-## 🚀 Example Use Case
-
-A developer discovers a new open-source project but doesn't want to read 300 files.
-
-They paste the repo URL into RepoGinie and ask:
-
-```
-Explain the authentication flow in this project.
+```dotenv
+GITHUB_TOKEN=your_github_token
+PINECONE_API_KEY=your_pinecone_api_key
+PINECONE_INDEX_NAME=repoginie-dev
 ```
 
-RepoGinie retrieves the relevant files — middleware, token validators, route guards — and generates a clear, structured explanation based on the **actual code**, not documentation that might be out of date.
+> [!WARNING]
+> Use a dedicated Pinecone index. The index creation code can delete and recreate an existing index if the embedding dimensions differ. Give each embedding configuration its own index name and restart the backend after changing it.
 
----
+### 2. Start FastAPI
 
-## 🔭 Roadmap
+From the repository root, create a virtual environment.
 
-- [ ] **Repository caching** — skip re-indexing unchanged repos
-- [ ] **Smarter chunking** — code-aware splitting that respects function boundaries
-- [ ] **Hybrid search** — combine keyword and vector search for higher precision
-- [ ] **Code graph retrieval** — follow call graphs and import trees
-- [ ] **Architecture visualization** — auto-generate diagrams of project structure
-- [ ] **Multi-repo querying** — ask questions across multiple codebases at once
+```bash
+cd backend
+python -m venv .venv
+```
 
----
+Activate it with the command for your shell.
 
-## 🎯 Project Goal
+| Shell | Command |
+| --- | --- |
+| Windows PowerShell | `.\\.venv\\Scripts\\Activate.ps1` |
+| macOS or Linux | `source .venv/bin/activate` |
 
-RepoGinie demonstrates how **Retrieval Augmented Generation** can be applied to real developer workflows — not just toy demos.
+Then install the dependencies and start the API.
 
-It showcases:
+```bash
+python -m pip install -r requirements.txt
+python -m uvicorn main:app --reload --port 8000
+```
 
-- End-to-end RAG system design
-- Practical vector database integration
-- Code-specific retrieval strategies
-- Multi-provider LLM integration
-- Scalable, production-ready AI architecture
+Open [the health endpoint](http://localhost:8000/health) to confirm that the server responds. This checks the API process. The first analysis will also exercise GitHub, the embedding provider, and Pinecone.
 
----
+### 3. Start Next.js
 
-## 📄 License
+Open a second terminal at the repository root.
 
-MIT — free to use, fork, and build upon.
+```bash
+cd frontend
+npm ci
+npm run dev
+```
 
----
+Open [RepoGinie](http://localhost:3000). The frontend defaults to `http://localhost:8000`. To use a different backend, set `NEXT_PUBLIC_API_URL` in `frontend/.env.local` and restart Next.js.
 
-<p align="center">
-  <em>Built for developers who'd rather understand code than just read it.</em>
-</p>
+### 4. Ask your first question
+
+1. Open [the chat page](http://localhost:3000/chat) and select an available model. OpenAI or Gemini can handle both embeddings and chat with one provider key.
+2. Enter your provider key, then use `Jainpranav004` as the owner and `_RepoGinie` as the repository name.
+3. Select **Analyze Repository** and wait for indexing to finish.
+4. Ask **“Which files does the GitHub loader skip, and where are those rules defined?”**
+5. Compare the answer with [the GitHub loader](backend/core/github.py). Try a follow-up that names a symbol, such as **“What happens when a file exceeds MAX_FILE_SIZE?”**
+
+## Choosing a provider
+
+The chat model writes answers. The embedding model determines how code and questions are represented for search. Available options depend on the provider configuration in [providers.py](backend/core/providers.py).
+
+| Chat provider | Default embedding provider | Credentials |
+| --- | --- | --- |
+| OpenAI | OpenAI | OpenAI key |
+| Gemini | Gemini | Gemini key |
+| Anthropic | OpenAI | Anthropic and OpenAI keys |
+| Groq, when enabled | Gemini | Groq and Gemini keys |
+
+If the provider module imports `ChatGroq` and the dependency is missing, run `python -m pip install langchain-groq` in the active backend environment before starting FastAPI.
+
+## API reference
+
+| Method | Endpoint | Purpose |
+| --- | --- | --- |
+| GET | `/health` | Check that FastAPI is running |
+| POST | `/analyze` | Fetch and index a repository, then return the indexed chunk count |
+| POST | `/answer` | Retrieve code for a question and return the answer, provider, and model |
+
+Use [Swagger UI](http://localhost:8000/docs) to try the endpoints in order. For snapshot-enabled builds, copy the exact `snapshot_id` from the analysis response into the answer request. Keep the owner, repository, and embedding provider consistent across both calls.
+
+## Code map
+
+| Path | Responsibility |
+| --- | --- |
+| [frontend/src/app/chat](frontend/src/app/chat) | Repository selection, analysis state, and chat messages |
+| [frontend/src/lib/api.ts](frontend/src/lib/api.ts) | Typed HTTP requests to FastAPI |
+| [backend/main.py](backend/main.py) | Request validation and API routes |
+| [backend/core/github.py](backend/core/github.py) | GitHub API access and file filtering |
+| [backend/core/chunker.py](backend/core/chunker.py) | Text splitting and source metadata |
+| [backend/core/providers.py](backend/core/providers.py) | LangChain chat and embedding clients |
+| [backend/core/vector_store.py](backend/core/vector_store.py) | Pinecone index management, writes, and search |
+| [backend/core/qa.py](backend/core/qa.py) | Prompt construction and answer generation |
+
+## Data handling and limits
+
+- The GitHub loader selects up to 200 eligible files and applies a size limit of 200,000 to decoded content. It accepts Python, JavaScript, TypeScript, JSX, TSX, Java, Go, Rust, C, C++, and Markdown files. Configuration files and other excluded formats can leave gaps in an answer.
+- Source text goes to the embedding provider. Pinecone stores chunk text and metadata alongside vectors. Retrieved excerpts go to the chat provider. Only analyze code you have permission to share with these services.
+- Keep `.env` out of version control. Enter model keys through the app and avoid saving credentials on a shared browser. Provider usage may incur charges.
+
+## Troubleshooting
+
+| Symptom | What to check |
+| --- | --- |
+| GitHub returns 401 or 403 | Check `GITHUB_TOKEN`, repository permissions, and API rate limits. Restart FastAPI after editing `.env`. |
+| Analysis succeeds but chat reports a missing snapshot | Compare the frontend request fields with the backend schemas in `/docs`. Use matching frontend and backend revisions and analyze again. |
+| No relevant code is found | Check that the target file passed the loader filters. Retry with a specific function name or path. |
+| A provider returns 429 | Check quota and rate limits before retrying. |
+| The browser cannot reach the API | Open `/health` directly and verify `NEXT_PUBLIC_API_URL` and the backend port. |
