@@ -1,88 +1,63 @@
-from langchain_openai import OpenAIEmbeddings, ChatOpenAI
-from langchain_anthropic import ChatAnthropic
+from langchain_openai import ChatOpenAI, OpenAIEmbeddings
 from langchain_google_genai import ChatGoogleGenerativeAI, GoogleGenerativeAIEmbeddings
-
+from langchain_anthropic import ChatAnthropic
+from langchain_groq import ChatGroq
 
 SUPPORTED_MODELS = {
-    "openai": ["gpt-4o", "gpt-4o-mini"],
+    "groq": ["openai/gpt-oss-20b", "openai/gpt-oss-120b", "qwen/qwen3.8-27b"],
+    "gemini": ["gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-2.5-flash", "gemini-2.5-pro"],
+    "openai": ["gpt-5.4-mini", "gpt-4o-mini", "gpt-4o"],
     "anthropic": ["claude-sonnet-4-5", "claude-3-5-haiku-20241022"],
-    "gemini": ["models/gemini-2.5-flash", "models/gemini-2.5-pro"],
 }
 
-# Explicit embedding model choices
+# These exact names also form part of the existing Pinecone namespace.
 EMBEDDING_MODELS = {
-    "openai": "text-embedding-3-small",      # 1536 dimensions
-    "anthropic": "text-embedding-3-small",   # 1536 dimensions
-    "gemini": "models/gemini-embedding-001", # 3072 dimensions
+    "gemini": "models/gemini-embedding-001",
+    "openai": "text-embedding-3-small",
 }
+EMBEDDING_DIMENSIONS = {"openai": 1536, "gemini": 3072}
 
-EMBEDDING_DIMENSIONS = {
-    "openai": 1536,       # text-embedding-3-small → 1536 dims
-    "anthropic": 1536,    # Uses OpenAI text-embedding-3-small → 1536 dims
-    "gemini": 3072,       # models/gemini-embedding-001 → 3072 dims
-}
+
+def resolve_embeddings(provider, api_key, embed_provider=None, embed_api_key=None):
+    if provider not in SUPPORTED_MODELS:
+        raise ValueError("Unsupported chat provider")
+    default = {"groq": "gemini", "anthropic": "openai"}.get(provider, provider)
+    target = embed_provider or default
+    if target not in EMBEDDING_MODELS:
+        raise ValueError("Unsupported embedding provider")
+    key = (embed_api_key or "").strip()
+    if target == provider:
+        key = key or api_key.strip()
+    if not key or (target != provider and key == api_key.strip()):
+        raise ValueError(f"Enter a separate {target} key for embeddings")
+    if key.startswith("gsk_"):
+        raise ValueError("A Groq key cannot be used for embeddings")
+    return target, key
 
 
 def get_embeddings(provider, embed_api_key):
-    print(f"🔧 Getting embeddings for provider: {provider}")
-
+    if provider not in EMBEDDING_MODELS:
+        raise ValueError("Unsupported embedding provider")
+    model = EMBEDDING_MODELS[provider]
+    dimensions = EMBEDDING_DIMENSIONS[provider]
     if provider == "openai":
-        print(f"📦 Using OpenAI model: {EMBEDDING_MODELS['openai']} (1536 dims)")
-        # Be explicit about model and dimensions
-        embeddings = OpenAIEmbeddings(
-            api_key=embed_api_key,
-            model=EMBEDDING_MODELS["openai"],
-            dimensions=1536  # Explicitly set dimensions for text-embedding-3-small
-        )
-        return embeddings, EMBEDDING_DIMENSIONS["openai"]
-
-    elif provider == "anthropic":
-        # Use OpenAI embeddings for Anthropic (Anthropic doesn't have embeddings API)
-        print(f"📦 Using OpenAI model for Anthropic: {EMBEDDING_MODELS['anthropic']} (1536 dims)")
-        embeddings = OpenAIEmbeddings(
-            api_key=embed_api_key,
-            model=EMBEDDING_MODELS["anthropic"],
-            dimensions=1536  # Explicitly set dimensions for text-embedding-3-small
-        )
-        return embeddings, EMBEDDING_DIMENSIONS["anthropic"]
-
-    elif provider == "gemini":
-        # Use Gemini embedding model with same API key
-        print(f"📦 Using Gemini model: {EMBEDDING_MODELS['gemini']} (3072 dims)")
-        embeddings = GoogleGenerativeAIEmbeddings(
-            google_api_key=embed_api_key,
-            model=EMBEDDING_MODELS["gemini"]
-        )
-        return embeddings, EMBEDDING_DIMENSIONS["gemini"]
-
+        client = OpenAIEmbeddings(api_key=embed_api_key, model=model, dimensions=dimensions)
     else:
-        raise ValueError(f"Unsupported provider '{provider}'. Choose from: openai, anthropic, gemini")
-
-
-# Map outdated/stale Gemini model names to current supported ones
-GEMINI_MODEL_ALIASES = {
-    "gemini-1.5-flash": "models/gemini-2.5-flash",
-    "gemini-1.5-pro": "models/gemini-2.5-pro",
-    "gemini-2.0-flash": "models/gemini-2.0-flash",
-    "models/gemini-1.5-flash": "models/gemini-2.5-flash",
-    "models/gemini-1.5-pro": "models/gemini-2.5-pro",
-    "gemini-2.0-flash-exp": "models/gemini-2.0-flash",
-}
+        client = GoogleGenerativeAIEmbeddings(google_api_key=embed_api_key, model=model)
+    return client, dimensions
 
 
 def get_llm(provider, model, api_key):
-
+    if provider == "gemini":
+        model = model.removeprefix("models/")
+    if model not in SUPPORTED_MODELS.get(provider, []):
+        raise ValueError("Unsupported model for this provider")
+    if not api_key.strip():
+        raise ValueError("A chat API key is required")
+    if provider == "groq":
+        return ChatGroq(model=model, api_key=api_key, max_tokens=2048, max_retries=1)
     if provider == "openai":
-        return ChatOpenAI(api_key=api_key, model=model)
-
-    elif provider == "anthropic":
-        return ChatAnthropic(api_key=api_key, model=model)
-
-    elif provider == "gemini":
-        resolved_model = GEMINI_MODEL_ALIASES.get(model, model)
-        if resolved_model != model:
-            print(f"⚠️  Remapping stale Gemini model '{model}' → '{resolved_model}'")
-        return ChatGoogleGenerativeAI(google_api_key=api_key, model=resolved_model)
-
-    else:
-        raise ValueError(f"Unsupported provider '{provider}'. Choose from: openai, anthropic, gemini")
+        return ChatOpenAI(model=model, api_key=api_key)
+    if provider == "anthropic":
+        return ChatAnthropic(model=model, api_key=api_key)
+    return ChatGoogleGenerativeAI(model=model, google_api_key=api_key)

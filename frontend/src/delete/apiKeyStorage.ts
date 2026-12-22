@@ -39,12 +39,22 @@ export function saveApiKey(
     localStorage.setItem(key, value);
     // Also save which provider was last used
     localStorage.setItem(LAST_PROVIDER_KEY, provider);
-    console.log(`✅ API key saved for provider: ${provider}`);
-    console.log(`Storage key: ${key}`);
-    console.log(`Saved data:`, data);
+    if (process.env.NODE_ENV === "development") {
+    console.log("[API Key] Saved successfully", {
+      provider,
+      model,
+    });
+}
   } catch (error) {
-    console.error("Failed to save API key to localStorage:", error);
+  if (process.env.NODE_ENV === "development") {
+    console.error("[API Key] Storage failed", {
+      errorType:
+        error instanceof Error
+          ? error.name
+          : "UnknownError",
+    });
   }
+}
 }
 
 /**

@@ -2,215 +2,185 @@
 
 import Navbar from "@/components/Navbar";
 import { Send, Loader2 } from "lucide-react";
-import { useState, useRef, useEffect } from "react";
+import { Suspense, useEffect, useRef, useState, type FormEvent } from "react";
 import { useSearchParams } from "next/navigation";
-import { analyzeRepository, askQuestion } from "@/lib/api";
-import { getApiKey } from "@/lib/apiKeyStorage";
+import { analyzeRepository, askQuestion, RequestError } from "@/lib/api";
+import { useApiKey } from "@/context/ApiKeyContext";
 import { toast } from "sonner";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { Suspense } from "react";
 
 interface Message {
   id: string;
   content: string;
   role: "user" | "assistant";
-  timestamp: Date;
+}
+
+interface Snapshot {
+  id: string;
+  owner: string;
+  repo: string;
+  provider: string;
+  collection: string;
 }
 
 function ChatContent() {
-  const searchParams = useSearchParams();
+  const params = useSearchParams();
+  const owner = params.get("owner") ?? "";
+  const repo = params.get("repo") ?? "";
 
+  return (
+    <RepositoryChat
+      key={JSON.stringify([owner, repo])}
+      initialOwner={owner}
+      initialRepo={repo}
+    />
+  );
+}
+
+function RepositoryChat({
+  initialOwner,
+  initialRepo,
+}: {
+  initialOwner: string;
+  initialRepo: string;
+}) {
+  const { credentials: storedApi } = useApiKey();
+  const [repoOwner, setRepoOwner] = useState(initialOwner);
+  const [repoName, setRepoName] = useState(initialRepo);
+  const [indexedSnapshot, setIndexedSnapshot] = useState<Snapshot | null>(null);
+  const [isAnalyzing, setIsAnalyzing] = useState(false);
+  const [isLoading, setIsLoading] = useState(false);
+  const [input, setInput] = useState("");
   const [messages, setMessages] = useState<Message[]>([
     {
-      id: "1",
-      content:
-        "Welcome, seeker! I am RepoGinie 🧞‍♂️  - Ask your question about this repository, and I shall uncover insights hidden within its code.",
+      id: "welcome",
       role: "assistant",
-      timestamp: new Date(),
+      content: "Welcome to RepoGinie 🧞‍♂️ Choose a repository and select **Analyze Repository** to start.",
     },
   ]);
-  const [input, setInput] = useState("");
-  const [isLoading, setIsLoading] = useState(false);
-  const [repoOwner, setRepoOwner] = useState(searchParams.get("owner") || "");
-  const [repoName, setRepoName] = useState(searchParams.get("repo") || "");
-  const [isAnalyzing, setIsAnalyzing] = useState(false);
-  const [isRepositoryIndexed, setIsRepositoryIndexed] = useState(false);
-  const messagesEndRef = useRef<HTMLDivElement>(null);
-  const inputRef = useRef<HTMLInputElement>(null);
 
-  const scrollToBottom = () => {
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  };
+  const messagesEndRef = useRef<HTMLDivElement>(null);
+  const nextId = useRef(0);
+  const busy = isAnalyzing || isLoading;
+  const owner = repoOwner.trim();
+  const repo = repoName.trim();
+  const isRepositoryIndexed =
+    indexedSnapshot !== null &&
+    indexedSnapshot.owner === owner &&
+    indexedSnapshot.repo === repo &&
+    indexedSnapshot.provider === storedApi?.embedProvider;
 
   useEffect(() => {
-    scrollToBottom();
-  }, [messages]);
+    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages, isLoading]);
 
-  const handleSendMessage = async (e: React.FormEvent) => {
-    e.preventDefault();
+  function addMessage(role: Message["role"], content: string) {
+    const message = { id: String(++nextId.current), role, content };
+    setMessages((prev) => [...prev, message]);
+  }
 
-    if (!input.trim()) return;
+  async function handleAnalyzeRepository() {
+    if (busy) return;
 
-    if (!isRepositoryIndexed) {
-      toast.warning(
-        "Please analyze a repository first before asking questions.",
-      );
+    if (!owner || !repo) {
+      toast.warning("Enter a repository owner and name.");
       return;
     }
 
-    // Add user message
-    const userMessage: Message = {
-      id: Date.now().toString(),
-      content: input,
-      role: "user",
-      timestamp: new Date(),
-    };
+    if (!storedApi) {
+      toast.warning("Configure an API key in the navbar first.");
+      return;
+    }
 
-    setMessages((prev) => [...prev, userMessage]);
+    setIsAnalyzing(true);
+
+
+    try {
+      const response = await analyzeRepository({
+        owner,
+        repo,
+        provider: storedApi.embedProvider,
+        api_key: storedApi.embedKey,
+      });
+
+      if (!response.snapshot_id?.trim()) {
+        toast.error("The backend returned no snapshot ID. Check the /analyze response.");
+        return;
+      }
+
+      setIndexedSnapshot({
+        id: response.snapshot_id,
+        owner,
+        repo,
+        provider: storedApi.embedProvider,
+        collection: response.collection_name,
+      });
+
+      setMessages([
+        {
+          id: "indexed",
+          role: "assistant",
+          content: `Indexed **${owner}/${repo}** with **${response.chunks_indexed} chunks**. What would you like to know?`,
+        },
+      ]);
+      toast.success("Repository indexed successfully.");
+    } catch {
+      toast.error("Analysis failed. Check repository access, provider settings and backend availability.");
+    } finally {
+      setIsAnalyzing(false);
+    }
+  }
+
+  async function handleSendMessage(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const question = input.trim();
+    if (!question || busy) return;
+
+    if (!storedApi) {
+      toast.warning("Configure an API key in the navbar first.");
+      return;
+    }
+
+    if (!indexedSnapshot || !isRepositoryIndexed) {
+      toast.warning("Analyze this repository with the selected provider first.");
+      return;
+    }
+
+    addMessage("user", question);
     setInput("");
     setIsLoading(true);
 
     try {
-      const storedApi = getApiKey();
-
-      if (!storedApi) {
-        throw new Error(
-          "No API key found. Please configure your API key in the API Keys settings.",
-        );
-      }
-
-      // Sanitize collection name to match backend
-      const sanitizedCollectionName = `${repoOwner}-${repoName}`
-        .toLowerCase()
-        .replace(/[^a-z0-9-]/g, "-")
-        .replace(/-+/g, "-")
-        .replace(/^-|-$/g, "");
-
       const response = await askQuestion({
-        owner: repoOwner,
-        repo: repoName,
-        question: userMessage.content,
+        owner: indexedSnapshot.owner,
+        repo: indexedSnapshot.repo,
+        snapshot_id: indexedSnapshot.id,
+        collection_name: indexedSnapshot.collection,
+        question,
         provider: storedApi.provider,
         model: storedApi.model,
         api_key: storedApi.apiKey,
-        collection_name: sanitizedCollectionName,
+        embed_provider: storedApi.embedProvider,
+        embed_api_key: storedApi.embedKey,
       });
 
-      const assistantMessage: Message = {
-        id: (Date.now() + 1).toString(),
-        content: response.answer,
-        role: "assistant",
-        timestamp: new Date(),
-      };
-
-      setMessages((prev) => [...prev, assistantMessage]);
+      addMessage("assistant", response.answer);
     } catch (error) {
-      const errorMessage =
-        error instanceof Error ? error.message : "An unknown error occurred";
-      console.error("Error asking question:", error);
-
-      const errorAssistantMessage: Message = {
-        id: (Date.now() + 1).toString(),
-        content: `❌ Error: ${errorMessage}`,
-        role: "assistant",
-        timestamp: new Date(),
-      };
-
-      setMessages((prev) => [...prev, errorAssistantMessage]);
+      addMessage("assistant", error instanceof RequestError ? error.message : "Could not reach the backend or read its response.");
+      setInput(question);
     } finally {
       setIsLoading(false);
     }
-  };
-
-  const handleAnalyzeRepository = async () => {
-    console.log("Analyze button clicked", { repoOwner, repoName });
-
-    if (!repoOwner.trim() || !repoName.trim()) {
-      console.warn("Missing repo details");
-      toast.error("Please enter both repository owner and name");
-      return;
-    }
-
-    // Only access localStorage on client side
-    if (typeof window === "undefined") {
-      console.warn("Not in browser environment");
-      toast.error("This feature only works in the browser");
-      return;
-    }
-
-    console.log("Attempting to retrieve API key...");
-    const storedApi = getApiKey(); // Get last used provider automatically
-
-    if (!storedApi) {
-      console.error("❌ No API key found in localStorage");
-      toast.error(
-        "No API key saved! Click 'API Keys' in the navbar to add one.",
-      );
-      return;
-    }
-
-    console.log("✅ API key found:", {
-      provider: storedApi.provider,
-      model: storedApi.model,
-    });
-
-    setIsAnalyzing(true);
-    try {
-      // Sanitize collection name: lowercase and replace invalid chars with hyphens
-      const sanitizedCollectionName = `${repoOwner}-${repoName}`
-        .toLowerCase()
-        .replace(/[^a-z0-9-]/g, "-")
-        .replace(/-+/g, "-") // Remove consecutive hyphens
-        .replace(/^-|-$/g, ""); // Remove leading/trailing hyphens
-
-      const response = await analyzeRepository({
-        owner: repoOwner,
-        repo: repoName,
-        provider: storedApi.provider,
-        api_key: storedApi.apiKey,
-        collection_name: sanitizedCollectionName,
-      });
-
-      setIsRepositoryIndexed(true);
-      toast.success(
-        `Repository indexed! ${response.chunks_indexed} chunks ready.`,
-      );
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: Date.now().toString(),
-          content: `✅ Repository **${repoOwner}/${repoName}** indexed successfully! **${response.chunks_indexed} chunks** indexed. You can now ask questions about this repository.`,
-          role: "assistant",
-          timestamp: new Date(),
-        },
-      ]);
-    } catch (error) {
-      const errorMessage =
-        error instanceof Error ? error.message : "Unknown error";
-      console.error("Error analyzing repository:", error);
-      toast.error(`Failed to analyze: ${errorMessage}`);
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: Date.now().toString(),
-          content: `❌ Failed to analyze repository: ${errorMessage}`,
-          role: "assistant",
-          timestamp: new Date(),
-        },
-      ]);
-    } finally {
-      setIsAnalyzing(false);
-    }
-  };
+  }
 
   return (
-    <main className="w-full h-screen bg-gradient-to-b from-black via-neutral-950 to-black flex flex-col">
+    <main className="w-full h-dvh bg-gradient-to-b from-black via-neutral-950 to-black flex flex-col">
       <Navbar />
 
-      <div className="flex flex-1 overflow-hidden pt-16">
+      <div className="flex flex-1 min-h-0 flex-col-reverse lg:flex-row overflow-hidden pt-20">
         {/* Chat Area */}
-        <div className="flex-1 flex flex-col">
+        <div className="flex-1 min-w-0 min-h-0 flex flex-col">
           {/* Messages Container */}
           <div className="flex-1 overflow-y-auto px-4 py-8 space-y-6 max-w-4xl mx-auto w-full">
             {messages.map((message) => (
@@ -220,7 +190,7 @@ function ChatContent() {
                   }`}
               >
                 <div
-                  className={`max-w-2xl px-6 py-4 rounded-2xl ${message.role === "user"
+                  className={`min-w-0 max-w-2xl break-words px-6 py-4 rounded-2xl ${message.role === "user"
                     ? "bg-zinc-800 text-white"
                     : "bg-neutral-900 border border-neutral-800 text-neutral-100"
                     }`}
@@ -248,7 +218,7 @@ function ChatContent() {
                       prose-table:text-sm prose-th:text-neutral-300 prose-td:text-neutral-300
                     "
                     >
-                      <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                      <ReactMarkdown remarkPlugins={[remarkGfm]} skipHtml disallowedElements={["img"]}>
                         {message.content}
                       </ReactMarkdown>
                     </div>
@@ -274,17 +244,17 @@ function ChatContent() {
             <div className="max-w-4xl mx-auto">
               <form onSubmit={handleSendMessage} className="flex gap-3">
                 <input
-                  ref={inputRef}
+                  aria-label="Question about the repository"
                   type="text"
                   value={input}
                   onChange={(e) => setInput(e.target.value)}
                   placeholder="Ask a question about this repository..."
-                  disabled={isLoading}
-                  className="flex-1 px-6 py-3 bg-neutral-900 border border-neutral-800 rounded-lg text-white placeholder-neutral-500 focus:outline-none focus:border-blue-500 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                  disabled={busy}
+                  className="min-w-0 flex-1 px-6 py-3 bg-neutral-900 border border-neutral-800 rounded-lg text-white placeholder-neutral-500 focus:outline-none focus:border-blue-500 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
                 />
                 <button
                   type="submit"
-                  disabled={isLoading || !input.trim()}
+                  disabled={busy || !input.trim()}
                   className="px-6 py-3 bg-zinc-800 hover:bg-zinc-700 text-white rounded-lg transition-all disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"
                 >
                   <Send className="w-4 h-4" />
@@ -296,8 +266,8 @@ function ChatContent() {
         </div>
 
         {/* Sidebar - Repository Info */}
-        <div className="hidden lg:flex lg:w-80 border-l border-neutral-800 bg-black/50 flex-col">
-          <div className="p-6 border-b border-neutral-800">
+        <div className="flex max-h-[38dvh] overflow-y-auto lg:max-h-none lg:w-80 border-l border-neutral-800 bg-black/50 flex-col">
+          <div className="hidden lg:block p-6 border-b border-neutral-800">
             <h3 className="text-lg font-semibold text-white mb-2">
               Repository Info
             </h3>
@@ -306,38 +276,40 @@ function ChatContent() {
             </p>
           </div>
 
-          <div className="p-6 space-y-6 flex-1">
+          <div className="grid grid-cols-2 gap-3 p-3 lg:flex lg:flex-col lg:gap-6 lg:p-6">
             <div>
-              <label className="text-xs font-semibold text-neutral-400 uppercase">
+              <label htmlFor="repoOwner" className="text-xs font-semibold text-neutral-400 uppercase">
                 Repository Owner
               </label>
               <input
                 type="text"
+                id="repoOwner"
                 value={repoOwner}
                 onChange={(e) => setRepoOwner(e.target.value)}
                 placeholder="e.g., facebook"
                 className="w-full mt-2 px-4 py-2 bg-neutral-900 border border-neutral-800 rounded-lg text-white placeholder-neutral-500 text-sm focus:outline-none focus:border-blue-500 transition-colors"
-                disabled={isAnalyzing}
+                disabled={busy}
               />
             </div>
 
             <div>
-              <label className="text-xs font-semibold text-neutral-400 uppercase">
+              <label htmlFor="repoName" className="text-xs font-semibold text-neutral-400 uppercase">
                 Repository Name
               </label>
               <input
                 type="text"
+                id="repoName"
                 value={repoName}
                 onChange={(e) => setRepoName(e.target.value)}
                 placeholder="e.g., react"
                 className="w-full mt-2 px-4 py-2 bg-neutral-900 border border-neutral-800 rounded-lg text-white placeholder-neutral-500 text-sm focus:outline-none focus:border-blue-500 transition-colors"
-                disabled={isAnalyzing}
+                disabled={busy}
               />
             </div>
 
             <button
               onClick={handleAnalyzeRepository}
-              disabled={isAnalyzing || !repoOwner.trim() || !repoName.trim()}
+              disabled={busy || !owner || !repo}
               className="w-full py-2 mt-4 text-sm bg-zinc-800 hover:bg-zinc-700 text-white rounded-lg transition-all disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"
             >
               {isAnalyzing && <Loader2 className="w-4 h-4 animate-spin" />}
@@ -356,7 +328,7 @@ function ChatContent() {
                     }`}
                 />
                 <p className="text-white text-sm">
-                  {isRepositoryIndexed ? "Indexed" : "Not indexed"}
+                  {isAnalyzing ? "Indexing…" : isRepositoryIndexed ? "Indexed" : "Not indexed"}
                 </p>
               </div>
             </div>

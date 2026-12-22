@@ -1,14 +1,39 @@
-from pinecone import Pinecone as PineconeClient, ServerlessSpec
-from langchain_core.documents import Document
 import os
-from dotenv import load_dotenv
 import time
-import uuid
+import hashlib
+import json
 
-from core.providers import get_embeddings
+from pinecone import Pinecone as PineconeClient, ServerlessSpec
+from dotenv import load_dotenv
+
+from core.hybrid import (
+    build_keyword_index,
+    hybrid_search
+)
+
+from core.providers import (
+    get_embeddings,
+    EMBEDDING_MODELS,
+    EMBEDDING_DIMENSIONS
+)
 
 load_dotenv()
 
+def namespace_for(
+    owner: str,
+    repo: str,
+    provider: str,
+    snapshot_id: str
+) -> str:
+
+    model = EMBEDDING_MODELS[provider]
+
+    return (
+        f"{owner.lower()}/"
+        f"{repo.lower()}/"
+        f"{model}/"
+        f"{snapshot_id}"
+    )
 
 def _get_index(pc, index_name, dimensions):
     print(f"\n🔍 Checking Pinecone index: '{index_name}'")
@@ -23,15 +48,18 @@ def _get_index(pc, index_name, dimensions):
         print(f"   📊 Need {dimensions} dimensions")
         
         if existing_dims != dimensions:
-            print(f"   ⚠️ DIMENSION MISMATCH! Deleting index for recreation...")
-            pc.delete_index(index_name)
-            # Wait for deletion
-            time.sleep(2)
-        else:
-            print(f"   ✅ Dimensions match! Reusing existing index")
-            return pc.Index(index_name)
+            raise ValueError(
+                f"Embedding dimension mismatch for index '{index_name}'. "
+                f"Existing dimension: {existing_dims}, "
+                f"Requested dimension: {dimensions}. "
+                "Use a compatible embedding model or a separate index."
+            )
+
+        print("✅ Dimensions match! Reusing existing index")
+
+        return pc.Index(index_name)
     
-    print(f"   ➕ Creating new Pinecone index with {dimensions} dimensions...")
+    print(f"➕ Creating new Pinecone index with {dimensions} dimensions...")
     pc.create_index(
         name=index_name,
         dimension=dimensions,
@@ -51,8 +79,6 @@ def _get_index(pc, index_name, dimensions):
             time.sleep(3)
     
     return pc.Index(index_name)
-
-
 def index_chunks(
     chunks,
     provider,
@@ -61,83 +87,191 @@ def index_chunks(
     collection_name="repo-gpt",
     embed_api_key=None
 ):
+
+    if not chunks:
+        raise ValueError("No chunks available for indexing")
+
     embed_key = embed_api_key or api_key
-    pc_key = pinecone_api_key or os.getenv("PINECONE_API_KEY")
 
-    print(f"\n🚀 Starting indexing for collection: {collection_name}")
-    print(f"🔑 Provider: {provider}")
-
-    embeddings_model, _ = get_embeddings(provider, embed_key)
-
-    texts = [c["text"] for c in chunks]
-    metadatas = [c["metadata"] for c in chunks]
-
-    # Detect actual dimensions by embedding the first chunk
-    print(f"🧪 Detecting actual embedding dimensions...")
-    test_vector = embeddings_model.embed_documents([texts[0]])
-    actual_dims = len(test_vector[0])
-    print(f"✅ Actual embedding dimensions: {actual_dims}")
-
-    pc = PineconeClient(api_key=pc_key)
-    index = _get_index(pc, collection_name, actual_dims)
-
-    # Embed and upsert in batches of 100
-    batch_size = 100
-    total_vectors = 0
-
-    # First batch already embedded above — reuse it
-    first_batch_texts = texts[0:batch_size]
-    first_batch_meta = metadatas[0:batch_size]
-    first_batch_vectors = embeddings_model.embed_documents(first_batch_texts)
-    records = [
-        {
-            "id": str(uuid.uuid4()),
-            "values": vec,
-            "metadata": {**meta, "text": txt}
-        }
-        for vec, meta, txt in zip(first_batch_vectors, first_batch_meta, first_batch_texts)
-    ]
-    index.upsert(vectors=records)
-    total_vectors += len(records)
-    print(f"📤 Upserted batch 1. Total: {total_vectors}")
-
-    for i in range(batch_size, len(texts), batch_size):
-        batch_texts = texts[i:i + batch_size]
-        batch_meta = metadatas[i:i + batch_size]
-        vectors = embeddings_model.embed_documents(batch_texts)
-        records = [
-            {
-                "id": str(uuid.uuid4()),
-                "values": vec,
-                "metadata": {**meta, "text": txt}
-            }
-            for vec, meta, txt in zip(vectors, batch_meta, batch_texts)
-        ]
-        index.upsert(vectors=records)
-        total_vectors += len(records)
-        print(f"📤 Upserted batch {i//batch_size + 1}. Total: {total_vectors}")
-
-    print(f"🎉 Successfully indexed {total_vectors} vectors")
-    return {"index": index, "embeddings_model": embeddings_model}
-
-
-def search_code(vector_store, owner, repo, question):
-    index = vector_store["index"]
-    embeddings_model = vector_store["embeddings_model"]
-
-    query_vector = embeddings_model.embed_query(question)
-    results = index.query(
-        vector=query_vector,
-        top_k=6,
-        filter={"owner": {"$eq": owner}, "repo": {"$eq": repo}},
-        include_metadata=True
+    pc_key = (
+        pinecone_api_key
+        or os.getenv("PINECONE_API_KEY")
     )
 
-    docs = [
-        Document(
-            page_content=match.metadata.get("text", ""),
-            metadata={k: v for k, v in match.metadata.items() if k != "text"}
+    if not pc_key:
+        raise ValueError("Pinecone API key is missing")
+
+    embeddings_model, _ = get_embeddings(
+        provider,
+        embed_key
+    )
+
+    metadata = chunks[0]["metadata"]
+
+    owner = metadata["owner"]
+    repo = metadata["repo"]
+
+    # Generate deterministic snapshot ID
+    snapshot_id = hashlib.sha256(
+        json.dumps(
+            chunks,
+            sort_keys=True,
+            separators=(",", ":")
+        ).encode("utf-8")
+    ).hexdigest()
+
+    namespace = namespace_for(
+        owner,
+        repo,
+        provider,
+        snapshot_id
+    )
+
+    pc = PineconeClient(api_key=pc_key)
+
+    dimensions = EMBEDDING_DIMENSIONS[provider]
+
+    index = _get_index(
+        pc,
+        collection_name,
+        dimensions
+    )
+
+    batch_size = 25
+
+    new_vectors = 0
+    cached_vectors = 0
+
+    print(f"Total chunks: {len(chunks)}")
+    print(f"Snapshot ID: {snapshot_id[:12]}")
+    print("Checking existing embeddings...")
+
+    for start in range(0, len(chunks), batch_size):
+
+        batch = chunks[start:start + batch_size]
+
+        ids = [
+            str(start + i)
+            for i in range(len(batch))
+        ]
+
+        # Fetch existing vectors from Pinecone
+        existing = index.fetch(
+            ids=ids,
+            namespace=namespace
+        ).vectors
+
+        # Identify missing embeddings
+        missing = [
+            (vector_id, chunk)
+            for vector_id, chunk in zip(ids, batch)
+            if vector_id not in existing
+        ]
+
+        cached_vectors += len(batch) - len(missing)
+
+        # Skip completely cached batches
+        if not missing:
+            print(
+                f"Cache hit: {len(batch)} vectors reused"
+            )
+            continue
+
+        texts = [
+            chunk["text"]
+            for _, chunk in missing
+        ]
+
+        print(
+            f"Generating {len(texts)} new embeddings..."
         )
-        for match in results.matches
-    ]
+
+        vectors = embeddings_model.embed_documents(
+            texts
+        )
+
+        if any(len(vector) != dimensions for vector in vectors):
+            raise ValueError(
+                "Generated embedding dimensions do not "
+                "match the configured index dimensions."
+            )
+
+        records = []
+
+        for (vector_id, chunk), vector in zip(
+            missing,
+            vectors,
+            strict=True
+        ):
+
+            records.append(
+                {
+                    "id": vector_id,
+                    "values": vector,
+                    "metadata": {
+                        **chunk["metadata"],
+                        "text": chunk["text"],
+                        "embedding_model": EMBEDDING_MODELS[provider]
+                    }
+                }
+            )
+
+        index.upsert(
+            vectors=records,
+            namespace=namespace
+        )
+
+        new_vectors += len(records)
+
+    # Rebuild local BM25 index
+    build_keyword_index(namespace, chunks)
+
+    total_vectors = new_vectors + cached_vectors
+
+    print("\n========== INDEXING SUMMARY ==========")
+    print(f"Total chunks: {total_vectors}")
+    print(f"Cached embeddings: {cached_vectors}")
+    print(f"New embeddings: {new_vectors}")
+
+    print(
+        f"Cache hit rate: "
+        f"{cached_vectors / total_vectors * 100:.2f}%"
+    )
+
+    print("======================================")
+
+    return {
+        "index": index,
+        "embeddings_model": embeddings_model,
+        "snapshot_id": snapshot_id,
+        "total_vectors": total_vectors,
+        "cached_vectors": cached_vectors,
+        "new_vectors": new_vectors
+    }
+
+
+def search_code(
+    vector_store,
+    owner,
+    repo,
+    question,
+    provider,
+    snapshot_id,
+    top_k=6
+):
+
+    namespace = namespace_for(
+        owner,
+        repo,
+        provider,
+        snapshot_id
+    )
+
+    docs = hybrid_search(
+        vector_store=vector_store,
+        namespace=namespace,
+        question=question,
+        top_k=top_k
+    )
+
     return docs

@@ -1,6 +1,9 @@
+// frontend/src/app/layout.tsx
+
 import type { Metadata } from "next";
 import { Inter, DM_Sans } from "next/font/google";
 import { Toaster } from "sonner";
+import { ApiKeyProvider } from "@/context/ApiKeyContext";
 import "./globals.css";
 
 const inter = Inter({
@@ -29,7 +32,10 @@ export default function RootLayout({
       <body
         className={`${inter.variable} ${dmSans.variable} antialiased bg-[#0B0F19] text-white selection:bg-blue-500/30 selection:text-white font-sans`}
       >
-        {children}
+        <ApiKeyProvider>
+          {children}
+        </ApiKeyProvider>
+
         <Toaster
           theme="dark"
           position="top-right"
