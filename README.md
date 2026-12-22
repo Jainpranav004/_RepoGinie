@@ -10,7 +10,6 @@ A good answer should connect the request in `backend/main.py` to `load_repo` in 
 
 ## How it works
 
-```mermaid
 flowchart TD
     UI[Next.js chat] -->|Analyze repository| A[FastAPI /analyze]
     A --> G[Fetch files from GitHub]
@@ -22,7 +21,6 @@ flowchart TD
     P --> R
     R --> L[Chat model]
     L -->|Markdown answer| UI
-```
 
 **Indexing** happens when you analyze a repository. The backend reads the default branch, filters files, and splits their contents into overlapping chunks. Each chunk keeps its owner, repository, branch, and file path. An embedding model converts the text into a vector for similarity search.
 
