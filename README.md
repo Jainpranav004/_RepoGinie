@@ -10,17 +10,8 @@ A good answer should connect the request in `backend/main.py` to `load_repo` in 
 
 ## How it works
 
-flowchart TD
-    UI[Next.js chat] -->|Analyze repository| A[FastAPI /analyze]
-    A --> G[Fetch files from GitHub]
-    G --> C[Split code and preserve file paths]
-    C --> E[Generate embeddings]
-    E --> P[(Pinecone)]
-    UI -->|Ask a question| Q[FastAPI /answer]
-    Q --> R[Retrieve relevant snippets]
-    P --> R
-    R --> L[Chat model]
-    L -->|Markdown answer| UI
+<img width="1094" height="1738" alt="image" src="https://github.com/user-attachments/assets/14bd2d69-387d-4325-84ff-09c390e49065" />
+
 
 **Indexing** happens when you analyze a repository. The backend reads the default branch, filters files, and splits their contents into overlapping chunks. Each chunk keeps its owner, repository, branch, and file path. An embedding model converts the text into a vector for similarity search.
 
