@@ -10,7 +10,7 @@ A good answer should connect the request in `backend/main.py` to `load_repo` in 
 
 ## How it works
 
-<img width="1094" height="1738" alt="image" src="https://github.com/user-attachments/assets/14bd2d69-387d-4325-84ff-09c390e49065" />
+<img width="545" height="866" alt="image" src="https://github.com/user-attachments/assets/14bd2d69-387d-4325-84ff-09c390e49065" />
 
 
 **Indexing** happens when you analyze a repository. The backend reads the default branch, filters files, and splits their contents into overlapping chunks. Each chunk keeps its owner, repository, branch, and file path. An embedding model converts the text into a vector for similarity search.
